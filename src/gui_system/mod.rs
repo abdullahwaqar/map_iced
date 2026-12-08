@@ -5,6 +5,7 @@
 pub mod distance_units;
 mod hashmap_stable;
 pub(crate) mod high_level_tile_cache;
+pub mod image_overlay;
 pub(crate) mod internal_math;
 pub(crate) mod latitude_longitude;
 pub(crate) mod map_widget;

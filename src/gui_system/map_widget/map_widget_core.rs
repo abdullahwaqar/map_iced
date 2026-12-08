@@ -55,6 +55,8 @@ pub(crate) struct MapWidget {
     pub(crate) drawing_tiles: Vec<TilesToDraw>,
     /// Last complete set, kept as backdrop while the current one fills up.
     pub(crate) fallback_tiles: Vec<TilesToDraw>,
+    /// wilco: images pinned to the map, drawn over the tiles.
+    pub(crate) image_overlays: std::sync::Arc<Vec<crate::gui_system::image_overlay::ImageOverlay>>,
     /// The internal id of the widget.
     pub(crate) client_id: u32,
     /// The view this widget currently shows. Source of truth for interaction.
@@ -106,6 +108,7 @@ impl MapWidget {
             scale_cache: Default::default(),
             drawing_tiles: vec![],
             fallback_tiles: vec![],
+            image_overlays: Default::default(),
             client_id,
             position_converter: None,
             focal_point,

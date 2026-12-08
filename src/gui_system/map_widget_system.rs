@@ -159,6 +159,8 @@ pub struct MapWidgetSystem {
     widget_collection: Vec<MapWidget>,
     annotation_system: AnnotationSystem,
     distance_units: DistanceUnits,
+    /// wilco: see [`Self::set_image_overlays`].
+    image_overlays: std::sync::Arc<Vec<crate::gui_system::image_overlay::ImageOverlay>>,
 }
 
 impl MapWidgetSystem {
@@ -206,6 +208,7 @@ impl MapWidgetSystem {
                 widget_collection: Vec::new(),
                 annotation_system: Default::default(),
                 distance_units: Default::default(),
+                image_overlays: Default::default(),
             },
             task,
         ))
@@ -644,6 +647,20 @@ impl MapWidgetSystem {
         }
     }
 
+    /// wilco: replaces the images pinned to the map (e.g. georeferenced
+    /// charts) in every widget, present and future. Drawn in order, above
+    /// the tiles and below all annotations.
+    pub fn set_image_overlays(
+        &mut self,
+        overlays: Vec<crate::gui_system::image_overlay::ImageOverlay>,
+    ) {
+        self.image_overlays = std::sync::Arc::new(overlays);
+        for widget in &mut self.widget_collection {
+            widget.image_overlays = self.image_overlays.clone();
+            widget.tile_drawing_cache.clear();
+        }
+    }
+
     /// Requests a new widget and returns the handle for it.
     ///
     /// # Example
@@ -676,6 +693,7 @@ impl MapWidgetSystem {
             },
             self.distance_units,
         ));
+        self.widget_collection[id as usize].image_overlays = self.image_overlays.clone();
         id
     }
 

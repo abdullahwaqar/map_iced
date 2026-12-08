@@ -270,6 +270,14 @@ impl canvas::Program<MapInteractionCommand> for MapWidget {
                         );
                     })
                 }
+                // wilco: pinned images (charts) above the tiles, below the
+                // annotation overlay canvas.
+                crate::gui_system::image_overlay::draw_overlays(
+                    frame,
+                    converter,
+                    bounds.size(),
+                    &self.image_overlays,
+                );
             });
 
         vec![content]
