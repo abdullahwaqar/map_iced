@@ -2,7 +2,7 @@
 
 use crate::annotation_system::path_system::PathKey;
 use crate::annotation_system::region_system::RegionKey;
-use crate::annotation_system::waypoint_system::WaypointKey;
+use crate::annotation_system::waypoint_system::{WaypointKey, WaypointLabel};
 use crate::gui_system::internal_math::MercatorPoint;
 use crate::gui_system::latitude_longitude::LatitudeLongitude;
 use crate::gui_system::map_widget::focus::FocusTarget;
@@ -121,8 +121,9 @@ pub(crate) struct RenderingClosedShape {
 
 /// The information needed to render an annotation element.
 pub(crate) enum RenderingInformation<'a> {
-    /// Image with raw image data, from an image file. (used in waypoint)
-    Image(Handle),
+    /// Image with raw image data, from an image file, and the way point's
+    /// always-visible label if it has one. (used in waypoint)
+    Image(Handle, Option<&'a WaypointLabel>),
     /// A cross we want to draw with an indicated color. (used in waypoint)
     Cross(Color),
     /// This is a closed shape as a polygon.

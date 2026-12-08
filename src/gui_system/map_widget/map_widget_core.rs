@@ -32,7 +32,14 @@ use std::time::Instant;
 const DESCRIPTION_GAP: f32 = 4.0;
 
 /// The stroke width of a path in pixels.
-const PATH_WIDTH: f32 = 3.0;
+const PATH_WIDTH: f32 = 2.5;
+/// wilco: paths get a darker casing this much wider than the line itself,
+/// which gives them a clean edge on any map style.
+const PATH_CASING: f32 = 2.5;
+const PATH_CASING_COLOR: iced::Color = iced::Color::from_rgba(0.0, 0.0, 0.0, 0.35);
+/// wilco: way point label size and its gap to the symbol centre.
+const LABEL_SIZE: f32 = 11.0;
+const LABEL_GAP: f32 = 7.0;
 
 /// The widget used for rendering a tile.
 pub(crate) struct MapWidget {
@@ -428,11 +435,12 @@ impl MapWidget {
                 let Some(converter) = &self.position_converter else {
                     return;
                 };
+                let mut labels = Vec::new();
                 for (_, annotation) in self.annotation_info.get_iterator() {
                     let draw_pos = converter.get_drawing_position(annotation.get_center());
                     let padding = annotation.cull_bounds().pixel_padding();
                     match annotation.get_render_information() {
-                        RenderingInformation::Image(handle) => {
+                        RenderingInformation::Image(handle, label) => {
                             // Centred on the position, with the same extent as the cross.
                             frame.draw_image(
                                 Rectangle {
@@ -443,6 +451,9 @@ impl MapWidget {
                                 },
                                 Image::new(handle.clone()),
                             );
+                            if let Some(label) = label {
+                                labels.push((draw_pos, label));
+                            }
                         }
                         RenderingInformation::Cross(color) => {
                             let mut draw_cross = |stroke: Stroke| {
@@ -514,6 +525,16 @@ impl MapWidget {
                             frame.stroke(
                                 &line,
                                 Stroke {
+                                    width: PATH_WIDTH + PATH_CASING,
+                                    style: stroke::Style::Solid(PATH_CASING_COLOR),
+                                    line_cap: LineCap::Round,
+                                    line_join: LineJoin::Round,
+                                    ..Stroke::default()
+                                },
+                            );
+                            frame.stroke(
+                                &line,
+                                Stroke {
                                     width: PATH_WIDTH,
                                     style: stroke::Style::Solid(color),
                                     line_cap: LineCap::Round,
@@ -524,6 +545,8 @@ impl MapWidget {
                         }
                     }
                 }
+
+                draw_labels(frame, bounds.size(), &labels);
 
                 for arrow in &self.arrows {
                     draw_arrow(frame, arrow.placement, arrow.color);
@@ -589,6 +612,63 @@ impl MapWidget {
                 draw_scale_bar(frame, bounds.size(), &bar);
             }
         })
+    }
+}
+
+/// wilco: draws way point labels to the right of their symbols, skipping any
+/// that would overlap a label already placed or leave the view.
+fn draw_labels(
+    frame: &mut iced::advanced::graphics::geometry::Frame<Renderer>,
+    view: Size,
+    labels: &[(
+        Vector,
+        &crate::annotation_system::waypoint_system::WaypointLabel,
+    )],
+) {
+    // Glyph width estimate; exact text metrics are not available here, and
+    // a little slack between labels reads better anyway.
+    let char_width = LABEL_SIZE * 0.62;
+    let mut placed: Vec<Rectangle> = Vec::new();
+    for (at, label) in labels {
+        let rect = Rectangle {
+            x: at.x + LABEL_GAP - 1.0,
+            y: at.y - LABEL_SIZE * 0.5 - 1.0,
+            width: label.text.chars().count() as f32 * char_width + 2.0,
+            height: LABEL_SIZE + 2.0,
+        };
+        let inside = rect.x >= 0.0
+            && rect.y >= 0.0
+            && rect.x + rect.width <= view.width
+            && rect.y + rect.height <= view.height;
+        if !inside || placed.iter().any(|other| other.intersects(&rect)) {
+            continue;
+        }
+        placed.push(rect);
+        let text = Text {
+            content: label.text.clone(),
+            position: Point::new(at.x + LABEL_GAP, at.y),
+            color: label.color,
+            size: LABEL_SIZE.into(),
+            align_y: iced::alignment::Vertical::Center,
+            ..Text::default()
+        };
+        for (dx, dy) in [
+            (-1.0, -1.0),
+            (0.0, -1.0),
+            (1.0, -1.0),
+            (-1.0, 0.0),
+            (1.0, 0.0),
+            (-1.0, 1.0),
+            (0.0, 1.0),
+            (1.0, 1.0),
+        ] {
+            frame.fill_text(Text {
+                position: text.position + Vector::new(dx, dy),
+                color: label.halo,
+                ..text.clone()
+            });
+        }
+        frame.fill_text(text);
     }
 }
 

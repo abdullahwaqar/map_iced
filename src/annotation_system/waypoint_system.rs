@@ -64,6 +64,19 @@ impl WaypointSymbol {
     }
 }
 
+/// wilco: a name drawn next to a way point symbol all the time, unlike the
+/// description, which only shows on hover. Labels that would overlap one
+/// already drawn are left out.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WaypointLabel {
+    /// The text, e.g. a fix identifier.
+    pub text: String,
+    /// The text colour.
+    pub color: Color,
+    /// The outline drawn around the glyphs, contrasting with the map.
+    pub halo: Color,
+}
+
 /// The administration for the whole waypoint system.
 #[derive(Debug, Clone, Default)]
 pub struct WaypointSystem {
@@ -103,7 +116,21 @@ impl WaypointSystem {
             ),
             description,
             flag: None,
+            label: None,
         })
+    }
+
+    /// wilco: sets or clears the always-visible label of an existing way point.
+    pub fn set_label(
+        &mut self,
+        key: WaypointKey,
+        label: Option<WaypointLabel>,
+    ) -> Result<(), WaypointError> {
+        self.waypoint_collection
+            .get_mut(key)
+            .ok_or(WaypointError::KeyNotContained)?
+            .label = label;
+        Ok(())
     }
 
     /// Sets the position of an existing way point.
@@ -245,6 +272,8 @@ pub(crate) struct WaypointInfo {
     pub(crate) flag: Option<DirectionFlag>,
     /// The mercator rectangle for the waypoint.
     pub(crate) mercator_rectangle: MercatorRectangle,
+    /// wilco: drawn next to the symbol at all times.
+    pub(crate) label: Option<WaypointLabel>,
 }
 
 impl Annotation for WaypointInfo {
@@ -276,7 +305,9 @@ impl Annotation for WaypointInfo {
 
     fn get_render_information(&self) -> RenderingInformation<'_> {
         match self.image.clone() {
-            InternalWaypointImage::Image(image) => RenderingInformation::Image(image),
+            InternalWaypointImage::Image(image) => {
+                RenderingInformation::Image(image, self.label.as_ref())
+            }
             InternalWaypointImage::Cross(color) => RenderingInformation::Cross(color),
         }
     }
