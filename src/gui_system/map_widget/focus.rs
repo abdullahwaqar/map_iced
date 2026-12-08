@@ -191,7 +191,9 @@ pub(crate) fn resolve_target(
         .min(level(bottom_right.y - top_left.y, view_size.height as f64));
     FocalPoint {
         position,
-        continuous_zoom_level: (zoom as f32).clamp(0.0, MAXIMUM_AREA_ZOOM_LEVEL),
+        // wilco: whole levels only, rounded down so the area still fits. Tiles
+        // then draw 1:1 instead of stretched, which keeps them sharp.
+        continuous_zoom_level: (zoom as f32).floor().clamp(0.0, MAXIMUM_AREA_ZOOM_LEVEL),
     }
 }
 
@@ -199,7 +201,9 @@ pub(crate) fn resolve_target(
 /// each side, is as wide as the shorter side of `view_size`.
 fn complete_map_zoom_level(view_size: Size) -> f32 {
     let shorter_side = view_size.width.min(view_size.height);
-    f32::log2(shorter_side / TILE_SIZE_PIXEL as f32).clamp(0.0, MAXIMUM_AREA_ZOOM_LEVEL)
+    f32::log2(shorter_side / TILE_SIZE_PIXEL as f32)
+        .floor()
+        .clamp(0.0, MAXIMUM_AREA_ZOOM_LEVEL)
 }
 
 #[cfg(test)]
@@ -249,13 +253,21 @@ mod tests {
         (dx.abs(), dy.abs())
     }
 
+    /// wilco: `extent` fits in `available` and, being one whole zoom level
+    /// below the exact fit at most, covers more than half of it.
+    fn fits_binding(extent: f64, available: f64) -> bool {
+        extent <= available + 0.5 && extent > available / 2.0 - 0.5
+    }
+
     #[test]
     fn wide_area_fits_the_width() {
         let target = area(0.01, 1.0, 0.8);
         let end = resolve_target(&target, trier(), VIEW);
         let (width, height) = extent_in_pixels(&target, &end);
+        // wilco: whole zoom levels, so the binding side fills between half
+        // and all of its share.
         assert!(
-            (width - VIEW.width as f64 * 0.8).abs() < 0.5,
+            fits_binding(width, VIEW.width as f64 * 0.8),
             "width {width}"
         );
         assert!(height < VIEW.height as f64 * 0.8);
@@ -267,7 +279,7 @@ mod tests {
         let end = resolve_target(&target, trier(), VIEW);
         let (width, height) = extent_in_pixels(&target, &end);
         assert!(
-            (height - VIEW.height as f64 * 0.8).abs() < 0.5,
+            fits_binding(height, VIEW.height as f64 * 0.8),
             "height {height}"
         );
         assert!(width < VIEW.width as f64 * 0.8);
@@ -283,7 +295,7 @@ mod tests {
         let end = resolve_target(&target, trier(), VIEW);
         let (width, height) = extent_in_pixels(&target, &end);
         let expected = VIEW.height as f64 * MapWidgetSystem::DEFAULT_FOCUS_FILL as f64;
-        assert!((height - expected).abs() < 0.5, "height {height}");
+        assert!(fits_binding(height, expected), "height {height}");
         assert!((width - height).abs() < 0.5, "width {width}");
         assert!((end.position.latitude - 49.75).abs() < 1e-6);
         assert!((end.position.longitude - 6.63).abs() < 1e-9);
@@ -297,9 +309,10 @@ mod tests {
             let world = TILE_SIZE_PIXEL as f64 * f64::exp2(end.continuous_zoom_level as f64);
             let shorter_side = view.width.min(view.height) as f64;
             assert!(
-                (world - shorter_side).abs() < 0.5,
+                fits_binding(world, shorter_side),
                 "world {world} in view {view:?}"
             );
+            assert_eq!(end.continuous_zoom_level.fract(), 0.0);
             assert_eq!(end.position.latitude, 0.0);
             assert_eq!(end.position.longitude, 0.0);
         }

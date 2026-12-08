@@ -13,7 +13,8 @@ use iced::widget::{Action, canvas};
 use iced::{Color, Event, Point, Rectangle, Renderer, Theme, mouse, window};
 
 /// The velocity we use for mouse scrolling.
-const SCROLLING_SPEED: f32 = 0.05;
+/// wilco: touchpad scroll distance, in pixels, for one zoom level.
+const TOUCHPAD_STEP_PIXELS: f32 = 60.0;
 
 /// The font size we want to use.
 pub(crate) const FONT_SIZE: f32 = 15.0;
@@ -85,6 +86,8 @@ pub(crate) enum SpecificInteractionCommand {
 pub(crate) struct InteractionState {
     /// Contains the last position, when the middle mouse button is pressed.
     drag_origin: Option<Point>,
+    /// wilco: touchpad scroll not yet turned into a zoom step, in pixels.
+    scroll_pixels: f32,
 }
 
 impl canvas::Program<MapInteractionCommand> for MapWidget {
@@ -143,15 +146,51 @@ impl canvas::Program<MapInteractionCommand> for MapWidget {
         }
 
         match event {
-            Event::Mouse(mouse::Event::WheelScrolled {
-                delta: ScrollDelta::Lines { y, .. },
-            }) if cursor.is_over(bounds) => {
-                let zoom = (self.focal_point.continuous_zoom_level + y * SCROLLING_SPEED)
-                    .clamp(0.0, MAXIMUM_ZOOM_LEVEL as f32);
+            // wilco: zoom one whole level per wheel notch (or per
+            // `TOUCHPAD_STEP_PIXELS` of touchpad scroll), keeping the point
+            // under the cursor in place. Whole levels draw tiles 1:1.
+            Event::Mouse(mouse::Event::WheelScrolled { delta }) if cursor.is_over(bounds) => {
+                let steps = match delta {
+                    ScrollDelta::Lines { y, .. } => {
+                        state.scroll_pixels = 0.0;
+                        if *y == 0.0 { 0.0 } else { y.signum() }
+                    }
+                    ScrollDelta::Pixels { y, .. } => {
+                        state.scroll_pixels += y;
+                        let steps = (state.scroll_pixels / TOUCHPAD_STEP_PIXELS).trunc();
+                        state.scroll_pixels -= steps * TOUCHPAD_STEP_PIXELS;
+                        steps
+                    }
+                };
+                if steps == 0.0 {
+                    return None;
+                }
+                let from = self.focal_point.continuous_zoom_level;
+                let target = if steps > 0.0 {
+                    from.floor() + steps
+                } else {
+                    from.ceil() + steps
+                };
+                let zoom = target.clamp(0.0, MAXIMUM_ZOOM_LEVEL as f32);
+                if zoom == from {
+                    return None;
+                }
+                let position = match (cursor.position_in(bounds), self.position_converter.as_ref())
+                {
+                    (Some(at), Some(converter)) => {
+                        // Moving the centre this share of the way towards the
+                        // cursor keeps the cursor's point fixed on screen.
+                        let share = 1.0 - f32::exp2(from - zoom);
+                        let centre = Point::new(bounds.width / 2.0, bounds.height / 2.0);
+                        converter
+                            .get_latitude_longitude_for_pixel_point(centre + (at - centre) * share)
+                    }
+                    _ => self.focal_point.position,
+                };
                 self.publish_user_move(
                     FocalPoint {
+                        position,
                         continuous_zoom_level: zoom,
-                        ..self.focal_point
                     },
                     bounds,
                 )
