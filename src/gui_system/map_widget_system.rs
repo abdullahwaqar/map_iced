@@ -73,6 +73,9 @@ pub enum MapEvent {
         key: AnnotationKey,
         hover_point: LatitudeLongitude,
     },
+    /// wilco: the user dragged the view of the widget `client_id` to somewhere
+    /// else. Zooming, even when anchored on the cursor, does not count.
+    UserPanned { client_id: u32 },
     /// A soft focus started with [`MapWidgetSystem::animate_to`] has arrived. Not
     /// sent for an animation that was cancelled or replaced on the way.
     FocusReached { client_id: u32 },
@@ -535,9 +538,12 @@ impl MapWidgetSystem {
             }
 
             SpecificInteractionCommand::UserMoved(point, rectangle) => {
-                self.widget_collection[client_id as usize].release_fit();
+                let widget = &mut self.widget_collection[client_id as usize];
+                let panned =
+                    widget.focal_point.continuous_zoom_level == point.continuous_zoom_level;
+                widget.release_fit();
                 self.apply_focal_point(client_id, point, rectangle);
-                None
+                panned.then_some(MapEvent::UserPanned { client_id })
             }
 
             SpecificInteractionCommand::AnimationFrame {
@@ -754,6 +760,23 @@ impl MapWidgetSystem {
     /// ```
     pub fn animate_to(&mut self, id: u32, target: impl Into<FocusTarget>) {
         self.widget_collection[id as usize].animate_to(&target.into());
+    }
+
+    /// wilco: where `pos` sits in the current view of widget `id`, as shares of
+    /// its width and height: `(0, 0)` is the top left corner, `(1, 1)` the bottom
+    /// right, values outside that range lie off screen. `None` until the widget
+    /// has been laid out.
+    pub fn view_share(&self, id: u32, pos: LatitudeLongitude) -> Option<(f64, f64)> {
+        let converter = self
+            .widget_collection
+            .get(id as usize)?
+            .position_converter()?;
+        let size = converter.drawing_size();
+        if size.width <= 0.0 || size.height <= 0.0 {
+            return None;
+        }
+        let at = converter.get_unclipped_drawing_position(pos);
+        Some((at.x / size.width as f64, at.y / size.height as f64))
     }
 
     /// The focus target for the annotation `key`, to hand to [`Self::jump_to`] or
