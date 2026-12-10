@@ -67,6 +67,8 @@ pub(crate) struct MapWidget {
     copyright_text: String,
     /// The unit system of the scale bar.
     distance_units: DistanceUnits,
+    /// wilco: the face of every overlay text.
+    font: iced::Font,
     /// All the elements that gets rendered as overlay.
     annotation_info: HashmapStable,
     /// The direction arrows of the current view, see [`Self::place_arrows`].
@@ -114,6 +116,7 @@ impl MapWidget {
             focal_point,
             copyright_text,
             distance_units,
+            font: iced::Font::DEFAULT,
             annotation_info: Default::default(),
             arrows: vec![],
             focus_request: FocusRequest::Republish,
@@ -126,6 +129,14 @@ impl MapWidget {
     /// Switches the unit system of the scale bar.
     pub(crate) fn set_distance_units(&mut self, distance_units: DistanceUnits) {
         self.distance_units = distance_units;
+        self.scale_cache.clear();
+    }
+
+    /// wilco: switches the face of every overlay text.
+    pub(crate) fn set_font(&mut self, font: iced::Font) {
+        self.font = font;
+        self.overlay_cache.clear();
+        self.annotation_cache.clear();
         self.scale_cache.clear();
     }
 
@@ -356,11 +367,9 @@ impl MapWidget {
     fn print_copyright_text(&self, bounds: Rectangle, frame: &mut Frame<Renderer>) {
         let text_content = self.copyright_text.clone();
 
-        // Not measured, estimated from the character count.
-        let estimated_width = text_content.len() as f32 * (FONT_SIZE * 0.5);
-
+        // Anchored at its right edge, so it fits whatever the face's width.
         let padding = 5.0; // Distance from the absolute edges
-        let x = bounds.width - estimated_width - padding;
+        let x = bounds.width - padding;
         let y = bounds.height - FONT_SIZE - padding;
 
         fill_text_with_halo(
@@ -370,6 +379,8 @@ impl MapWidget {
                 position: Point::new(x, y),
                 color: TEXT_COLOR,
                 size: FONT_SIZE.into(),
+                font: self.font,
+                align_x: iced::alignment::Horizontal::Right.into(),
                 ..Default::default()
             },
         );
@@ -549,7 +560,7 @@ impl MapWidget {
                     }
                 }
 
-                draw_labels(frame, bounds.size(), &labels);
+                draw_labels(frame, bounds.size(), &labels, self.font);
 
                 for arrow in &self.arrows {
                     draw_arrow(frame, arrow.placement, arrow.color);
@@ -585,6 +596,7 @@ impl MapWidget {
                     position: Point::new(label_pos.x + padding + DESCRIPTION_GAP, label_pos.y),
                     color: TEXT_COLOR,
                     size: FONT_SIZE.into(),
+                    font: self.font,
                     ..Default::default()
                 },
             );
@@ -612,7 +624,7 @@ impl MapWidget {
                 self.focal_point.continuous_zoom_level,
                 self.distance_units,
             ) {
-                draw_scale_bar(frame, bounds.size(), &bar);
+                draw_scale_bar(frame, bounds.size(), &bar, self.font);
             }
         })
     }
@@ -627,10 +639,11 @@ fn draw_labels(
         Vector,
         &crate::annotation_system::waypoint_system::WaypointLabel,
     )],
+    font: iced::Font,
 ) {
     // Glyph width estimate; exact text metrics are not available here, and
     // a little slack between labels reads better anyway.
-    let char_width = LABEL_SIZE * 0.62;
+    let char_width = LABEL_SIZE * 0.65;
     let mut placed: Vec<Rectangle> = Vec::new();
     for (at, label) in labels {
         let rect = Rectangle {
@@ -652,6 +665,7 @@ fn draw_labels(
             position: Point::new(at.x + LABEL_GAP, at.y),
             color: label.color,
             size: LABEL_SIZE.into(),
+            font,
             align_y: iced::alignment::Vertical::Center,
             ..Text::default()
         };

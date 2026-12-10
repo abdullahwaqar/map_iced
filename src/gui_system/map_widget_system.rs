@@ -162,6 +162,8 @@ pub struct MapWidgetSystem {
     widget_collection: Vec<MapWidget>,
     annotation_system: AnnotationSystem,
     distance_units: DistanceUnits,
+    /// wilco: see [`Self::set_font`].
+    font: iced::Font,
     /// wilco: see [`Self::set_image_overlays`].
     image_overlays: std::sync::Arc<Vec<crate::gui_system::image_overlay::ImageOverlay>>,
 }
@@ -211,6 +213,7 @@ impl MapWidgetSystem {
                 widget_collection: Vec::new(),
                 annotation_system: Default::default(),
                 distance_units: Default::default(),
+                font: iced::Font::DEFAULT,
                 image_overlays: Default::default(),
             },
             task,
@@ -266,6 +269,17 @@ impl MapWidgetSystem {
         self.distance_units = distance_units;
         for widget in &mut self.widget_collection {
             widget.set_distance_units(distance_units);
+        }
+    }
+
+    /// wilco: the face of every text the map draws itself (copyright, scale bar,
+    /// way point labels, descriptions), for all widgets, present and future.
+    /// Canvas text does not follow the application's default font, so without
+    /// this it falls back to the platform's generic sans-serif.
+    pub fn set_font(&mut self, font: iced::Font) {
+        self.font = font;
+        for widget in &mut self.widget_collection {
+            widget.set_font(font);
         }
     }
 
@@ -700,6 +714,7 @@ impl MapWidgetSystem {
             self.distance_units,
         ));
         self.widget_collection[id as usize].image_overlays = self.image_overlays.clone();
+        self.widget_collection[id as usize].set_font(self.font);
         id
     }
 

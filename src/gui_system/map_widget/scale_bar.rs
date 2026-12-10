@@ -80,7 +80,12 @@ fn round_distance(maximum: f64) -> Option<f64> {
 
 /// Draws the bar into the lower left corner of a frame of `size`.
 /// Drawing is done with a halo, that different structures may be visible on different map colors.
-pub(crate) fn draw_scale_bar(frame: &mut Frame<Renderer>, size: Size, bar: &ScaleBar) {
+pub(crate) fn draw_scale_bar(
+    frame: &mut Frame<Renderer>,
+    size: Size,
+    bar: &ScaleBar,
+    font: iced::Font,
+) {
     let left = MARGIN;
     let right = MARGIN + bar.length;
     let bottom = size.height - MARGIN;
@@ -110,6 +115,7 @@ pub(crate) fn draw_scale_bar(frame: &mut Frame<Renderer>, size: Size, bar: &Scal
             position: Point::new(right + LABEL_GAP, bottom - TICK_HEIGHT * 0.5),
             color: BAR_COLOR,
             size: FONT_SIZE.into(),
+            font,
             align_y: Vertical::Center,
             ..Default::default()
         },
