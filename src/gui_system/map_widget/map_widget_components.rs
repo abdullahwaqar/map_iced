@@ -387,6 +387,7 @@ impl canvas::Program<MapInteractionCommand> for AnnotationOverlay<'_> {
         cursor: Cursor,
     ) -> Vec<Geometry<Renderer>> {
         vec![
+            self.widget.draw_annotation_shapes(renderer, bounds),
             self.widget.draw_annotation_symbols(renderer, bounds),
             self.widget.draw_annotation_interaction(
                 renderer,

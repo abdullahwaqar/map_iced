@@ -267,7 +267,16 @@ pub struct TileCacheConfig {
     cache_size: u64,
     /// The tile provider.
     source: TileSource,
+    /// wilco: run over every tile's pixels after decoding, see
+    /// [`Self::with_pixel_filter`].
+    #[serde(skip)]
+    pixel_filter: Option<TilePixelFilter>,
 }
+
+/// wilco: recolours a decoded tile in place, given as 8 bit RGBA, four bytes a pixel.
+/// It runs on the tile worker, not the UI thread, and only on what is shown: the
+/// tiles on disc stay as the provider sent them.
+pub type TilePixelFilter = fn(&mut [u8]);
 
 /// The Mapbox tileset with the satellite imagery.
 const MAPBOX_SATELLITE_TILESET: &str = "mapbox.satellite";
@@ -370,7 +379,29 @@ impl TileCacheConfig {
             cache,
             cache_size,
             source,
+            pixel_filter: None,
         }
+    }
+
+    /// wilco: recolours every tile with `filter` after decoding, e.g. to show a light
+    /// map dark. Since the disc cache keeps the original tiles, configurations that
+    /// differ only in their filter can share one cache directory.
+    ///
+    /// # Example
+    /// ```
+    /// use map_iced::gui_system::tile_cache_construction::TileCacheConfig;
+    /// fn invert(rgba: &mut [u8]) {
+    ///     for px in rgba.chunks_exact_mut(4) {
+    ///         for c in &mut px[..3] {
+    ///             *c = 255 - *c;
+    ///         }
+    ///     }
+    /// }
+    /// let config = TileCacheConfig::open_street_map("PlaceholderMapping").with_pixel_filter(invert);
+    /// ```
+    pub fn with_pixel_filter(mut self, filter: TilePixelFilter) -> Self {
+        self.pixel_filter = Some(filter);
+        self
     }
 
     /// OpenStreetMap tiles in the subfolder `OpenStreetMap` of the OS cache directory,
@@ -461,6 +492,9 @@ impl TileCacheConfig {
             })?,
             None => generate_dummy_cache(path, self.cache_size),
         };
+        if let Some(filter) = self.pixel_filter {
+            system.set_pixel_filter(filter);
+        }
         Ok(TileCache::new(system))
     }
 }

@@ -166,6 +166,9 @@ pub struct MapWidgetSystem {
     font: iced::Font,
     /// wilco: see [`Self::set_image_overlays`].
     image_overlays: std::sync::Arc<Vec<crate::gui_system::image_overlay::ImageOverlay>>,
+    /// wilco: bumped whenever regions or paths may have changed, so widgets know
+    /// when their cached shapes are stale.
+    shape_generation: u64,
 }
 
 impl MapWidgetSystem {
@@ -212,6 +215,7 @@ impl MapWidgetSystem {
                 tile_cache,
                 widget_collection: Vec::new(),
                 annotation_system: Default::default(),
+                shape_generation: 0,
                 distance_units: Default::default(),
                 font: iced::Font::DEFAULT,
                 image_overlays: Default::default(),
@@ -346,6 +350,7 @@ impl MapWidgetSystem {
     /// assert!(key.is_ok());
     /// ```
     pub fn regions_mut(&mut self) -> &mut RegionSystem {
+        self.shape_generation += 1;
         self.reset_all_widgets();
         self.annotation_system.region_system()
     }
@@ -373,6 +378,7 @@ impl MapWidgetSystem {
     /// assert!(key.is_ok());
     /// ```
     pub fn paths_mut(&mut self) -> &mut PathSystem {
+        self.shape_generation += 1;
         self.reset_all_widgets();
         self.annotation_system.path_system()
     }
@@ -535,8 +541,11 @@ impl MapWidgetSystem {
                 .map(|(key, annotation)| (key, annotation.clone_box())),
         );
 
-        self.widget_collection[client_id as usize]
-            .set_annotation_info(render_points, flagged_points);
+        self.widget_collection[client_id as usize].set_annotation_info(
+            render_points,
+            flagged_points,
+            self.shape_generation,
+        );
     }
 
     /// Processes the message and possibly returns a map event for further processing.

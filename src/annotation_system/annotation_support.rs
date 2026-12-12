@@ -51,6 +51,11 @@ pub(crate) trait Annotation: Debug {
     /// so an annotation without extent (a way point) or without usable geometry can
     /// answer `Inside` and the padded bounds become its hit area.
     fn closest_point(&self, position: MercatorPoint) -> ClosestPoint;
+    /// wilco: whether the cursor can hit the annotation at all. A passive one is
+    /// skipped by hover and click, see `RegionSystem::set_passive`.
+    fn is_hit_testable(&self) -> bool {
+        true
+    }
     /// Gets the anchor position of the label.
     fn label_anchor(&self, cursor: LatitudeLongitude) -> LabelPosition;
     /// The direction arrow, if the annotation is flagged.

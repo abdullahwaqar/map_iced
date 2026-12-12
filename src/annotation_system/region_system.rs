@@ -37,18 +37,26 @@ pub(crate) struct Region {
     center: LatitudeLongitude,
     /// The ring as polygon in Mercator space for the hit test, see
     /// [`Annotation::closest_point`].
-    mercator_polygon: Polygon,
+    /// wilco: shared, like everything sizeable here, so the snapshot a widget takes
+    /// on every change is cheap even for outlines of thousands of points.
+    mercator_polygon: std::sync::Arc<Polygon>,
     /// The rendering information.
-    rendering_info: RenderingClosedShape,
+    rendering_info: std::sync::Arc<RenderingClosedShape>,
     /// The annotation text of the region.
     /// An optional string that may be drawn in hover over.
     pub(crate) description: Option<String>,
     /// The direction arrow, if the region is flagged. Set with
     /// [`RegionSystem::set_flag`].
     pub(crate) flag: Option<DirectionFlag>,
+    /// wilco: drawn, but invisible to hit tests, see [`RegionSystem::set_passive`].
+    pub(crate) passive: bool,
 }
 
 impl Annotation for Region {
+    fn is_hit_testable(&self) -> bool {
+        !self.passive
+    }
+
     fn description(&self, _cursor: LatitudeLongitude) -> Option<String> {
         self.description.clone()
     }
@@ -167,6 +175,11 @@ pub enum RegionShape {
         heading_degree: f64,
         opening_degree: f64,
     },
+    /// wilco: any simple polygon through `positions`, e.g. an airspace boundary. The
+    /// ring may run either way round and may repeat its first point at the end.
+    /// Fewer than three distinct points, or points on a single line, span no area.
+    /// The region reports the centre of its bounds as its centre.
+    Polygon { positions: Vec<LatitudeLongitude> },
 }
 
 impl RegionShape {
@@ -258,6 +271,35 @@ impl RegionShape {
                 );
                 Ok((positions, Some(*apex)))
             }
+            RegionShape::Polygon { positions } => {
+                let mut ring = positions.clone();
+                if ring.len() > 1 && ring.first() == ring.last() {
+                    ring.pop();
+                }
+                if ring.len() < 3 {
+                    return Err(RegionError::DegenerateShape);
+                }
+                let polygon = Polygon::new(
+                    ring.iter()
+                        .map(|pos| (pos.longitude, pos.latitude))
+                        .collect::<Vec<_>>()
+                        .into(),
+                    vec![],
+                );
+                let size_squared = polygon
+                    .bounding_rect()
+                    .map_or(0.0, |rect| rect.width().powi(2) + rect.height().powi(2));
+                let area = polygon.signed_area();
+                if area.abs() <= size_squared * DEGENERATE_AREA_RATIO {
+                    return Err(RegionError::DegenerateShape);
+                }
+                // Rings run counter-clockwise, which is a positive signed area with
+                // longitude as x and latitude as y.
+                if area < 0.0 {
+                    ring.reverse();
+                }
+                Ok((ring, None))
+            }
         }
     }
 }
@@ -312,14 +354,15 @@ impl RegionSystem {
         let region = Region {
             center: outline.center,
             bounds: outline.bounds,
-            mercator_polygon: outline.mercator_polygon,
-            rendering_info: RenderingClosedShape {
+            mercator_polygon: std::sync::Arc::new(outline.mercator_polygon),
+            rendering_info: std::sync::Arc::new(RenderingClosedShape {
                 positions_ccw: outline.positions_ccw,
                 core_color: style.fill,
                 border_color: style.border,
-            },
+            }),
             description,
             flag: None,
+            passive: false,
         };
         Ok(self.region_collection.insert(region))
     }
@@ -382,8 +425,8 @@ impl RegionSystem {
         let outline = shape.outline()?;
         region.center = outline.center;
         region.bounds = outline.bounds;
-        region.mercator_polygon = outline.mercator_polygon;
-        region.rendering_info.positions_ccw = outline.positions_ccw;
+        region.mercator_polygon = std::sync::Arc::new(outline.mercator_polygon);
+        std::sync::Arc::make_mut(&mut region.rendering_info).positions_ccw = outline.positions_ccw;
         Ok(())
     }
 
@@ -402,11 +445,13 @@ impl RegionSystem {
     /// let _ = system.update_style(key, warning);
     /// ```
     pub fn update_style(&mut self, key: RegionKey, style: RegionStyle) -> Result<(), RegionError> {
-        let render_info = &mut self
-            .region_collection
-            .get_mut(key)
-            .ok_or(RegionError::KeyNotContained)?
-            .rendering_info;
+        let render_info = std::sync::Arc::make_mut(
+            &mut self
+                .region_collection
+                .get_mut(key)
+                .ok_or(RegionError::KeyNotContained)?
+                .rendering_info,
+        );
         render_info.core_color = style.fill;
         render_info.border_color = style.border;
         Ok(())
@@ -462,6 +507,29 @@ impl RegionSystem {
             .get_mut(key)
             .ok_or(RegionError::KeyNotContained)?
             .flag = flag;
+        Ok(())
+    }
+
+    /// wilco: a passive region is drawn as usual but never hit by the cursor: it
+    /// shows no description, can't be picked and lets clicks through to whatever
+    /// lies beneath it. Meant for backdrops such as a faint grid of boundaries.
+    ///
+    /// # Example
+    /// ```
+    /// use iced::Color;
+    /// use map_iced::annotation_system::region_system::{RegionShape, RegionStyle, RegionSystem};
+    /// use map_iced::gui_system::LatitudeLongitude;
+    /// let mut system = RegionSystem::default();
+    /// let style = RegionStyle { fill: Color::TRANSPARENT, border: Color::WHITE };
+    /// let circle = RegionShape::Circle { center: LatitudeLongitude::new(49.75, 6.63), radius_meter: 2_000.0 };
+    /// let key = system.add_region(circle, style, None).expect("a valid circle");
+    /// assert!(system.set_passive(key, true).is_ok());
+    /// ```
+    pub fn set_passive(&mut self, key: RegionKey, passive: bool) -> Result<(), RegionError> {
+        self.region_collection
+            .get_mut(key)
+            .ok_or(RegionError::KeyNotContained)?
+            .passive = passive;
         Ok(())
     }
 
@@ -739,5 +807,67 @@ mod tests {
             assert!(system.add_region(shape, STYLE, None).is_err());
         }
         assert!(system.region_collection.is_empty());
+    }
+
+    #[test]
+    fn polygon_rings_run_counter_clockwise_and_open() {
+        let mut system = RegionSystem::default();
+        // An L shape, clockwise and closed: not convex, so no hull would do.
+        let at = |lat, lon| LatitudeLongitude::new(lat, lon);
+        let clockwise = vec![
+            at(0.0, 0.0),
+            at(2.0, 0.0),
+            at(2.0, 1.0),
+            at(1.0, 1.0),
+            at(1.0, 2.0),
+            at(0.0, 2.0),
+            at(0.0, 0.0),
+        ];
+        let key = system
+            .add_region(
+                RegionShape::Polygon {
+                    positions: clockwise.clone(),
+                },
+                STYLE,
+                None,
+            )
+            .expect("an L spans an area");
+        let ring = &system.region_collection[key].rendering_info.positions_ccw;
+        assert_eq!(ring.len(), 6);
+        let signed: f64 = (0..ring.len())
+            .map(|i| {
+                let (a, b) = (ring[i], ring[(i + 1) % ring.len()]);
+                a.longitude * b.latitude - b.longitude * a.latitude
+            })
+            .sum();
+        assert!(signed > 0.0);
+        // The notch of the L is outside, its arms inside.
+        let region = &system.region_collection[key];
+        let hit = |lat, lon| {
+            let MercatorPoint { x, y } = at(lat, lon).into();
+            matches!(
+                region.closest_point(MercatorPoint { x, y }),
+                ClosestPoint::Inside
+            )
+        };
+        assert!(hit(0.5, 1.5));
+        assert!(!hit(1.5, 1.5));
+
+        let line = vec![at(0.0, 0.0), at(1.0, 1.0), at(2.0, 2.0)];
+        let result = system.add_region(RegionShape::Polygon { positions: line }, STYLE, None);
+        assert_eq!(result.err(), Some(RegionError::DegenerateShape));
+    }
+
+    #[test]
+    fn passive_regions_are_not_hit() {
+        let mut system = RegionSystem::default();
+        let circle = RegionShape::Circle {
+            center: LatitudeLongitude::new(49.75, 6.63),
+            radius_meter: 2_000.0,
+        };
+        let key = system.add_region(circle, STYLE, None).unwrap();
+        assert!(system.region_collection[key].is_hit_testable());
+        system.set_passive(key, true).unwrap();
+        assert!(!system.region_collection[key].is_hit_testable());
     }
 }

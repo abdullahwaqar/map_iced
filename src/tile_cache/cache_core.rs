@@ -38,6 +38,8 @@ struct ShareableEntries {
     /// a clear without persisting afterwards. Writers hold it shared, the clear holds
     /// it exclusively, so no file is written into a directory that is being deleted.
     disc_writing: RwLock<bool>,
+    /// wilco: recolours decoded tiles, set once before the first request.
+    pixel_filter: std::sync::OnceLock<crate::gui_system::tile_cache_construction::TilePixelFilter>,
 }
 
 /// The different messages that come from the caching system,
@@ -86,9 +88,16 @@ pub struct DecodedTile {
 }
 
 impl DecodedTile {
-    /// Decodes `data`, run in the tokio task so the UI thread does not pay for it.
-    fn decode(data: &[u8]) -> Option<Self> {
-        let image = image::load_from_memory(data).ok()?.into_rgba8();
+    /// Decodes `data`, run in the tokio task so the UI thread does not pay for it,
+    /// and runs the `filter` over the pixels if there is one.
+    fn decode(
+        data: &[u8],
+        filter: Option<&crate::gui_system::tile_cache_construction::TilePixelFilter>,
+    ) -> Option<Self> {
+        let mut image = image::load_from_memory(data).ok()?.into_rgba8();
+        if let Some(filter) = filter {
+            filter(&mut image);
+        }
         Some(Self {
             width: image.width(),
             height: image.height(),
@@ -148,6 +157,15 @@ pub struct CachingSystem {
 }
 
 impl CachingSystem {
+    /// wilco: recolours every tile decoded from now on, see
+    /// `TileCacheConfig::with_pixel_filter`. Only the first call counts.
+    pub fn set_pixel_filter(
+        &self,
+        filter: crate::gui_system::tile_cache_construction::TilePixelFilter,
+    ) {
+        let _ = self.cloneable_entry.pixel_filter.set(filter);
+    }
+
     pub fn new(
         requester: Requester,
         cache_base_dir: impl AsRef<Path>,
@@ -161,6 +179,7 @@ impl CachingSystem {
             requester,
             initialization_completed: AtomicBool::new(false),
             disc_writing: RwLock::new(true),
+            pixel_filter: std::sync::OnceLock::new(),
         };
 
         let arc_sharable_entry = Arc::new(sharable_entry);
@@ -360,7 +379,7 @@ impl CachingSystem {
                     level,
                     x,
                     y,
-                    decoded: DecodedTile::decode(&image_data),
+                    decoded: DecodedTile::decode(&image_data, sharable_entry.pixel_filter.get()),
                     data: Bytes::from(image_data),
                 })
                 .await;
@@ -417,7 +436,7 @@ impl CachingSystem {
                 level: destination.level(),
                 x: destination.x(),
                 y: destination.y(),
-                decoded: DecodedTile::decode(&raw_data),
+                decoded: DecodedTile::decode(&raw_data, sharable_entry.pixel_filter.get()),
                 data: raw_data.clone(),
             })
             .await;
@@ -571,6 +590,26 @@ mod tests {
         }
         // Wait for the data written to disc.
         tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+
+    #[test]
+    fn decode_runs_the_filter() {
+        let mut png = Vec::new();
+        image::RgbaImage::from_pixel(2, 2, image::Rgba([10, 20, 30, 255]))
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        fn invert(rgba: &mut [u8]) {
+            for px in rgba.chunks_exact_mut(4) {
+                for c in &mut px[..3] {
+                    *c = 255 - *c;
+                }
+            }
+        }
+        let filter: crate::gui_system::tile_cache_construction::TilePixelFilter = invert;
+        let plain = DecodedTile::decode(&png, None).unwrap();
+        assert_eq!(&plain.pixels[..4], &[10, 20, 30, 255]);
+        let inverted = DecodedTile::decode(&png, Some(&filter)).unwrap();
+        assert_eq!(&inverted.pixels[..4], &[245, 235, 225, 255]);
     }
 
     #[tokio::test]

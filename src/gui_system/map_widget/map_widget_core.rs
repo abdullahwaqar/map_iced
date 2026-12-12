@@ -47,8 +47,13 @@ pub(crate) struct MapWidget {
     pub(crate) tile_drawing_cache: Cache,
     /// The copyright text overlay.
     overlay_cache: Cache,
-    /// The drawing cache for the annotation info.
+    /// The drawing cache for the way points, their labels and the arrows.
     annotation_cache: Cache,
+    /// wilco: the drawing cache for regions and paths. Kept while only way points
+    /// change, so moving symbols don't re-tessellate every outline on the map.
+    shape_cache: Cache,
+    /// What `shape_cache` was drawn for: the shape generation and the view.
+    shape_stamp: Option<(u64, [u64; 5])>,
     /// The drawing cache for the scale bar, it changes with the focal point.
     scale_cache: Cache,
     /// Tiles for the current view, possibly still filling up.
@@ -107,6 +112,8 @@ impl MapWidget {
             tile_drawing_cache: Default::default(),
             overlay_cache: Default::default(),
             annotation_cache: Default::default(),
+            shape_cache: Default::default(),
+            shape_stamp: None,
             scale_cache: Default::default(),
             drawing_tiles: vec![],
             fallback_tiles: vec![],
@@ -137,6 +144,8 @@ impl MapWidget {
         self.font = font;
         self.overlay_cache.clear();
         self.annotation_cache.clear();
+        self.shape_cache.clear();
+        self.shape_stamp = None;
         self.scale_cache.clear();
     }
 
@@ -262,14 +271,36 @@ impl MapWidget {
 
     /// Called from the map widget system to set the annotation information:
     /// the annotations around the view, and all flagged ones for the arrows.
+    ///
+    /// wilco: `shape_generation` counts changes to regions and paths. Their cache
+    /// is only dropped when it or the view moved on.
     pub(crate) fn set_annotation_info(
         &mut self,
         render_points: HashmapStable,
         flagged_points: HashmapStable,
+        shape_generation: u64,
     ) {
         self.annotation_info = render_points;
         self.place_arrows(flagged_points);
         self.annotation_cache.clear();
+        let fp = &self.focal_point;
+        let size = self
+            .position_converter
+            .as_ref()
+            .map(|c| c.drawing_size())
+            .unwrap_or_default();
+        let view = [
+            fp.position.latitude.to_bits(),
+            fp.position.longitude.to_bits(),
+            fp.continuous_zoom_level.to_bits() as u64,
+            size.width.to_bits() as u64,
+            size.height.to_bits() as u64,
+        ];
+        let stamp = Some((shape_generation, view));
+        if stamp != self.shape_stamp {
+            self.shape_cache.clear();
+            self.shape_stamp = stamp;
+        }
     }
 
     /// Swaps the snapshot of one annotation for a newer one that differs only in
@@ -407,7 +438,8 @@ impl MapWidget {
             .rev()
             .find(|(_, annotation)| {
                 let bounds = annotation.cull_bounds();
-                converter.is_pixel_point_in_mercator(position, bounds)
+                annotation.is_hit_testable()
+                    && converter.is_pixel_point_in_mercator(position, bounds)
                     && match annotation.closest_point(mercator) {
                         ClosestPoint::Inside => true,
                         ClosestPoint::Nearest(nearest) => {
@@ -446,6 +478,31 @@ impl MapWidget {
     ) -> Geometry<Renderer> {
         self.annotation_cache
             .draw(renderer, bounds.size(), |frame| {
+                self.paint_annotations(frame, bounds, false)
+            })
+    }
+
+    /// wilco: regions and paths, cached apart from the way points, see `shape_cache`.
+    pub(crate) fn draw_annotation_shapes(
+        &self,
+        renderer: &Renderer,
+        bounds: Rectangle,
+    ) -> Geometry<Renderer> {
+        self.shape_cache.draw(renderer, bounds.size(), |frame| {
+            self.paint_annotations(frame, bounds, true)
+        })
+    }
+
+    /// Draws either the regions and paths (`shapes`) or the way points, their
+    /// labels and the arrows, in render order.
+    fn paint_annotations(
+        &self,
+        frame: &mut iced::widget::canvas::Frame<Renderer>,
+        bounds: Rectangle,
+        shapes: bool,
+    ) {
+        {
+            {
                 let Some(converter) = &self.position_converter else {
                     return;
                 };
@@ -453,8 +510,8 @@ impl MapWidget {
                 for (_, annotation) in self.annotation_info.get_iterator() {
                     let draw_pos = converter.get_drawing_position(annotation.get_center());
                     let padding = annotation.cull_bounds().pixel_padding();
-                    match annotation.get_render_information() {
-                        RenderingInformation::Image(handle, label) => {
+                    match (shapes, annotation.get_render_information()) {
+                        (false, RenderingInformation::Image(handle, label)) => {
                             // Centred on the position, with the same extent as the cross.
                             frame.draw_image(
                                 Rectangle {
@@ -469,7 +526,7 @@ impl MapWidget {
                                 labels.push((draw_pos, label));
                             }
                         }
-                        RenderingInformation::Cross(color) => {
+                        (false, RenderingInformation::Cross(color)) => {
                             let mut draw_cross = |stroke: Stroke| {
                                 frame.stroke(
                                     &Path::line(
@@ -497,7 +554,7 @@ impl MapWidget {
                                 ..Stroke::default()
                             });
                         }
-                        RenderingInformation::Polygon(poly_info) => {
+                        (true, RenderingInformation::Polygon(poly_info)) => {
                             let mut drawing_points = poly_info.positions_ccw.iter().map(|point| {
                                 let pos = converter.get_drawing_position(*point);
                                 Point::new(pos.x, pos.y)
@@ -512,17 +569,25 @@ impl MapWidget {
                                 }
                                 builder.close();
                             });
-                            frame.fill(&outline, poly_info.core_color);
-                            frame.stroke(
-                                &outline,
-                                Stroke {
-                                    width: 1.5,
-                                    style: stroke::Style::Solid(poly_info.border_color),
-                                    ..Stroke::default()
-                                },
-                            );
+                            // wilco: an invisible fill or border costs a whole
+                            // tessellation for nothing; outline-only boundaries
+                            // can run to thousands of points.
+                            if poly_info.core_color.a > 0.0 {
+                                frame.fill(&outline, poly_info.core_color);
+                            }
+                            if poly_info.border_color.a > 0.0 {
+                                frame.stroke(
+                                    &outline,
+                                    Stroke {
+                                        width: 1.5,
+                                        style: stroke::Style::Solid(poly_info.border_color),
+                                        line_join: LineJoin::Round,
+                                        ..Stroke::default()
+                                    },
+                                );
+                            }
                         }
-                        RenderingInformation::Line { positions, color } => {
+                        (true, RenderingInformation::Line { positions, color }) => {
                             let mut drawing_points = positions.iter().map(|point| {
                                 let pos = converter.get_drawing_position(*point);
                                 Point::new(pos.x, pos.y)
@@ -557,7 +622,11 @@ impl MapWidget {
                                 },
                             );
                         }
+                        _ => {}
                     }
+                }
+                if shapes {
+                    return;
                 }
 
                 draw_labels(frame, bounds.size(), &labels, self.font);
@@ -565,7 +634,8 @@ impl MapWidget {
                 for arrow in &self.arrows {
                     draw_arrow(frame, arrow.placement, arrow.color);
                 }
-            })
+            }
+        }
     }
 
     /// Everything that depends on the overlay interaction state. Deliberately *not*
